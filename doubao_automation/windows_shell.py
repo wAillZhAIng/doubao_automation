@@ -10,6 +10,7 @@ from pathlib import Path
 from .paths import TEMP_DIR, VIDEOS_DIR
 
 _lock = threading.Lock()
+_FINDER = '/System/Library/CoreServices/Finder.app'
 
 
 def open_video_folder(path):
@@ -18,9 +19,11 @@ def open_video_folder(path):
     if (not directory and not path.is_file()) or VIDEOS_DIR.resolve() not in path.parents:
         raise FileNotFoundError(f'视频文件不存在或不在下载目录：{path}')
     if sys.platform == 'darwin':
+        # A directory can have a different Launch Services default. Select
+        # Finder explicitly, even when the dashboard runs in the background.
+        command = ['/usr/bin/open', '-a', _FINDER] if directory else ['/usr/bin/open', '-R']
         try:
-            result = subprocess.run(['/usr/bin/open', *([] if directory else ['-R']), str(path)],
-                                    capture_output=True, text=True, timeout=15)
+            result = subprocess.run([*command, str(path)], capture_output=True, text=True, timeout=15)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise OSError('无法请求 Finder 显示文件，请检查系统权限') from exc
         if result.returncode:

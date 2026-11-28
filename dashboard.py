@@ -1423,15 +1423,17 @@ def _selected_video_batch():
 
 @app.post('/api/video-batches/open')
 def open_video_batch():
-    with lock:
-        batch = _selected_video_batch()
-        if not batch:
-            return jsonify(error='批次不存在，请刷新列表'), 404
-        try:
+    try:
+        with lock:
+            batch = _selected_video_batch()
+            if not batch:
+                return jsonify(error='批次不存在，请刷新列表'), 404
             folder = video_archive.publish(VIDEOS_DIR, batch['id'], batch['label'], batch['paths'])
-            open_video_folder(folder)
-        except (OSError, ValueError) as exc:
-            return jsonify(error=f'无法打开批次文件夹：{exc}'), 500
+        # Finder/Explorer may take several seconds. Do not hold the dashboard
+        # lock while handing off; stop and status updates can proceed normally.
+        open_video_folder(folder)
+    except (OSError, ValueError) as exc:
+        return jsonify(error=f'无法打开批次文件夹：{exc}'), 500
     message = '已请求 Finder 打开批次文件夹' if sys.platform == 'darwin' else '已打开批次文件夹'
     return jsonify(ok=True, message=message, folder=str(folder))
 

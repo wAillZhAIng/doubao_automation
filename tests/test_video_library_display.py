@@ -140,6 +140,24 @@ class VideoLibraryDisplayTests(unittest.TestCase):
         self.assertEqual(json.loads(ledger_file.read_text()), ledger)
         self.assertEqual([x['id'] for x in self.client.get('/api/videos').json['batches']], [b])
 
+    def test_stopped_batch_can_open_without_running_or_finishing_pipeline(self):
+        batch = 'r20261113_120002_abcd'
+        video = self.video(batch + '_s0_1_seg0.mp4')
+        raw = self.video(batch + '_s0_2_seg0.raw.mp4')
+        saved = dict(run_id=batch, run_returncode=-15, tasks=[
+            dict(id=batch+'_s0_1#seg0', status='done'),
+            dict(id=batch+'_s0_2#seg0', status='awaiting_result')])
+        self.save(saved)
+        with patch.object(dashboard, 'open_video_folder') as shell, \
+             patch.object(dashboard, 'running', side_effect=AssertionError('open must not check runner state')):
+            response = self.client.post('/api/video-batches/open', json={'id': batch})
+        self.assertEqual(response.status_code, 200, response.json)
+        folder = Path(response.json['folder'])
+        shell.assert_called_once_with(folder)
+        self.assertEqual([path.name for path in folder.iterdir()], [video.name])
+        self.assertTrue(raw.is_file())
+        self.assertEqual(dashboard.store().snapshot(), saved)
+
     def test_unresolved_or_processing_batch_and_redirected_folder_are_protected(self):
         batch = 'r20261113_120002_abcd'
         finished = self.video(batch + '_s0_1_seg0.mp4')

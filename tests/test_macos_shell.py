@@ -25,7 +25,8 @@ class MacOSFolderTests(unittest.TestCase):
                  patch.object(windows_shell.subprocess, 'run',
                               return_value=SimpleNamespace(returncode=0, stderr='')) as call:
                 windows_shell.open_video_folder(folder)
-            self.assertEqual(call.call_args.args[0], ['/usr/bin/open', str(folder.resolve())])
+            self.assertEqual(call.call_args.args[0],
+                             ['/usr/bin/open', '-a', '/System/Library/CoreServices/Finder.app', str(folder.resolve())])
 
     def test_finder_receives_valid_video_without_a_shell(self):
         video = windows_shell.VIDEOS_DIR / 'video.mp4'
