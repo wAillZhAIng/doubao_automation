@@ -554,10 +554,14 @@ class DoubaoAgent(BatchGenerationMixin):
         except (TypeError, ValueError):
             timeout = 12
         expected = self._normalize_message_text(text)
+        prefix = expected[:80] if len(expected) > 120 else expected
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             messages = self._user_message_texts()
-            matches = sum(expected in self._normalize_message_text(message) for message in messages)
+            matches = sum(
+                expected in norm or (prefix and prefix in norm)
+                for norm in (self._normalize_message_text(message) for message in messages)
+            )
             if matches > previous_matches:
                 return
             self.page.wait_for_timeout(100)
@@ -568,8 +572,11 @@ class DoubaoAgent(BatchGenerationMixin):
 
     def type_and_send(self, text: str):
         expected = self._normalize_message_text(text)
-        previous_matches = sum(expected in self._normalize_message_text(message)
-                               for message in self._user_message_texts())
+        prefix = expected[:80] if len(expected) > 120 else expected
+        previous_matches = sum(
+            expected in norm or (prefix and prefix in norm)
+            for norm in (self._normalize_message_text(message) for message in self._user_message_texts())
+        )
         self.type_text(text)
         by_button = self.send()
         self._wait_for_user_message(text, previous_matches)
