@@ -39,9 +39,9 @@ _UI_PREFIX_RE = re.compile(r"(?im)^\s*(gemini said|gemini 说|模型回复|ai �
 # 时间戳块: "00:00 - 00:04｜摄影与构图：…" / "0:00-0:05 | …"
 TS_BLOCK_RE = re.compile(
     r"^\s*(?:[-*#•]+\s+)?"
-    r"(?:(?:\*\*)?[【\[]\s*(?:(?:时间轴|时间戳|时间线|时间段|Timeline|Timestamp)"
-    r"\s*[】\]](?:\*\*)?\s*[:：]?\s*)?)?"
-    r"(\d{1,2})[:：](\d{2})\s*[-–~—]\s*(\d{1,2})[:：](\d{2})"
+    r"(?:(?:\*\*)?[【\[]?\s*(?:(?:时间轴|时间戳|时间线|时间段|时间块|Timeline|Timestamp|Time\s*block)"
+    r"(?:\s*\d+)?\s*[】\]]?(?:\*\*)?\s*[:：]?\s*)?)?"
+    r"(\d{1,2})[:：](\d{2}(?:\.\d+)?)\s*[-–~—]\s*(\d{1,2})[:：](\d{2}(?:\.\d+)?)"
     r"\s*(?:[】\]])?\s*[｜|]?\s*(.*)$",
     re.MULTILINE | re.IGNORECASE,
 )
@@ -243,23 +243,58 @@ def extract_narration(script_text: str) -> str:
 
 
 # ---------------- 时间戳解析 ----------------
+_LABELLED_TS_RE = re.compile(
+    r"^\s*(?:[-*#•]+\s+)?"
+    r"(?:\*\*)?[【\[]?\s*(?:时间轴|时间戳|时间线|时间段|时间块|Timeline|Timestamp|Time\s*block)(?:\s*\d+)?"
+    r"\s*[】\]]?(?:\*\*)?\s*[:：]?\s*\d{1,2}[:：]\d{2}",
+    re.IGNORECASE,
+)
+
+
 def parse_timestamp_blocks(text: str) -> list:
     """把带时间戳的脚本切成块；单个长时间块也保留。"""
     blocks, cur = [], None
+    in_appendix = False
     for ln in text.splitlines():
+        if cur is not None and re.match(r'^\s*(?:附[:：]|[F-Z]\.\s)', ln):
+            in_appendix = True
+            continue
         m = TS_BLOCK_RE.match(ln)
         if m:
-            if int(m.group(2)) >= 60 or int(m.group(4)) >= 60:
+            sec1, sec2 = float(m.group(2)), float(m.group(4))
+            if sec1 >= 60 or sec2 >= 60:
                 raise ValueError('时间戳秒数必须小于60')
+            start = round(int(m.group(1)) * 60 + sec1, 3)
+            end = round(int(m.group(3)) * 60 + sec2, 3)
+            if in_appendix:
+                continue
+            # Sub-shot lines inside a parent block (e.g. 00:00.0 - 00:02.1 inside 00:00 - 00:05)
+            # belong to the parent block rather than splitting it.
+            if (cur is not None and start >= cur['start'] and end <= cur['end']
+                    and ((end - start) < (cur['end'] - cur['start'])
+                         or (start == cur['start'] and end == cur['end']
+                             and len(cur['lines']) > 1 and bool(m.group(5).strip())))):
+                cur['lines'].append(ln)
+                continue
+            labelled = bool(_LABELLED_TS_RE.match(ln))
+            if not labelled and any(b.get('_labelled') for b in (*blocks, *( [cur] if cur else [] ))):
+                in_appendix = True
+                continue
+            in_appendix = False
             if cur:
                 blocks.append(cur)
-            cur = {"start": int(m.group(1)) * 60 + int(m.group(2)),
-                   "end": int(m.group(3)) * 60 + int(m.group(4)),
-                   "lines": [ln]}
-        elif cur is not None and ln.strip():
+            cur = {"start": start,
+                   "end": end,
+                   "lines": [ln],
+                   "_labelled": labelled}
+        elif cur is not None and ln.strip() and not in_appendix:
             cur["lines"].append(ln)
     if cur:
         blocks.append(cur)
+    if any(b.get('_labelled') for b in blocks):
+        blocks = [b for b in blocks if b.get('_labelled')]
+    for b in blocks:
+        b.pop('_labelled', None)
     return blocks
 
 

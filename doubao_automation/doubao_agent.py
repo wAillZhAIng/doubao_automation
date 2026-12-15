@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 from .config import get
 from .doubao_batch import (BatchGenerationMixin, _MODEL_CONTROL, generation_unavailable_matches,
                            quota_exhaustion_matches)
+from .doubao_login import (SITE_CONFIGS, normalize_site, site_chat_url,
+                           site_cookie_url, site_hosts)
 from .seedance_models import MINI
 
 
@@ -56,20 +58,26 @@ DEFAULT_QUOTA_EXHAUSTED_PATTERNS = [
     r'no\s+(?:daily\s+)?(?:free\s+)?video\s+generations\s+(?:are\s+)?remaining',
 ]
 
-DEFAULT_FAILURE_PATTERNS = ["视频生成失败", "生成失败", "内容不符合", "无法生成", "出错了"]
+DEFAULT_FAILURE_PATTERNS = [
+    "视频生成失败", "生成失败", "内容不符合", "无法生成", "出错了",
+    "Video generation failed", "Generation failed", "Unable to generate", "Something went wrong",
+]
 
 
 class DoubaoAgent(BatchGenerationMixin):
-    def __init__(self, session, cfg: dict, account_name: str):
+    def __init__(self, session, cfg: dict, account_name: str, *, site='doubao', chat_url=None):
         self.session = session
         self.cfg = cfg
         self.name = account_name
+        self.site = normalize_site(site)
         self.dcfg = cfg.get("doubao", {}) or {}
         self.sel = self.dcfg.get("selectors", {}) or {}
-        self.chat_url = self.dcfg.get("chat_url", "https://www.doubao.com/chat/")
+        self.chat_url = chat_url or site_chat_url({'name': account_name, 'site': self.site}, cfg)
+        self.allowed_hosts = site_hosts(self.site, self.chat_url)
+        self.cookie_url = site_cookie_url(self.site, self.chat_url)
         self.quota_patterns = [re.compile(p, re.IGNORECASE) for p in (self.dcfg.get("quota_exhausted_patterns", DEFAULT_QUOTA_EXHAUSTED_PATTERNS) or [])]
         self.login_patterns = [re.compile(p) for p in (self.dcfg.get("login_required_patterns") or [])]
-        self.failure_patterns = [re.compile(p) for p in (self.dcfg.get("failure_patterns") or DEFAULT_FAILURE_PATTERNS)]
+        self.failure_patterns = [re.compile(p, re.IGNORECASE) for p in (self.dcfg.get("failure_patterns") or DEFAULT_FAILURE_PATTERNS)]
         self.confirm_patterns = [re.compile(p) for p in (self.dcfg.get("confirm_patterns") or [])]
         self.confirm_reply = self.dcfg.get("confirm_reply", "确认，请直接开始生成视频。")
 
@@ -246,7 +254,8 @@ class DoubaoAgent(BatchGenerationMixin):
     def _chat_ready(self, fresh=False):
         """A root URL alone can precede hydration of the previous conversation."""
         url = urlsplit(self.page.url)
-        if url.scheme != 'https' or url.hostname not in ('www.doubao.com', 'doubao.com'):
+        allowed_hosts = getattr(self, 'allowed_hosts', ('www.doubao.com', 'doubao.com'))
+        if url.scheme != 'https' or url.hostname not in allowed_hosts:
             return False
         if fresh and not self._fresh_chat_route(self.page.url):
             return False
@@ -286,16 +295,23 @@ class DoubaoAgent(BatchGenerationMixin):
         url = (self.page.url or "").lower()
         if "login" in url or "passport" in url or "sso" in url:
             raise NeedsLogin(f"[{self.name}] 被重定向到登录页: {self.page.url}")
-        cookies = self.session.cookies("https://www.doubao.com")
+        cookie_url = getattr(self, 'cookie_url', 'https://www.doubao.com')
+        cookies = self.session.cookies(cookie_url)
         names = {c.get("name") for c in cookies}
-        expected = set(get(self.cfg, "login.doubao_logged_in_cookies", []) or [])
+        site = getattr(self, 'site', 'doubao')
+        cookie_key = SITE_CONFIGS.get(site, SITE_CONFIGS['doubao'])['cookie_key']
+        expected = set(get(self.cfg, cookie_key, []) or [])
+        if not expected and site != 'doubao':
+            expected = set(get(self.cfg, "login.doubao_logged_in_cookies", []) or [])
         if expected and not (names & expected):
             # 没有会话 cookie 且页面出现登录字样 → 需要登录
             try:
                 body_text = self.page.locator("body").inner_text(timeout=3000)[:500]
             except Exception:
                 body_text = ""
-            if any(p.search(body_text) for p in self.login_patterns) or "登录" in body_text[:200]:
+            if (any(p.search(body_text) for p in self.login_patterns)
+                    or "登录" in body_text[:200]
+                    or re.search(r'\b(?:log\s*in|sign\s*in)\b', body_text[:200], re.I)):
                 raise NeedsLogin(f"[{self.name}] 页面提示需要登录")
 
     # ---- 新对话 ----
@@ -315,10 +331,16 @@ class DoubaoAgent(BatchGenerationMixin):
             candidates = [page.locator(selector) for selector in configured]
             candidates.append(page.get_by_role(
                 'button', name=re.compile(r'^(?:新对话|New chat)(?:$|[\s⇧⌘+])', re.I)))
+            candidates.append(page.locator('[data-testid="create_conversation_button"]'))
             for matches in candidates:
                 for i in range(matches.count()):
                     button = matches.nth(i)
-                    if not button.is_visible() or not button.is_enabled():
+                    if not button.is_visible():
+                        continue
+                    if not button.is_enabled():
+                        if self._chat_ready(fresh=True):
+                            self._wait_chat_ready(fresh=True, deadline=deadline)
+                            return
                         continue
                     button.click(timeout=4000)
                     self._wait_chat_ready(fresh=True, deadline=deadline)
@@ -386,7 +408,8 @@ class DoubaoAgent(BatchGenerationMixin):
             return
         page = self.page
         files = [str(p) for p in image_paths]
-        skill = page.get_by_test_id('skill_input_exit_button').filter(has_text=re.compile(r'^\s*视频生成\s*$'))
+        skill = page.get_by_test_id('skill_input_exit_button').filter(
+            has_text=re.compile(r'^\s*(?:视频生成|Video\s+generation|Create\s+video|AI\s+Video)\s*$', re.I))
         model_control = page.get_by_role('button', name=_MODEL_CONTROL)
         video_mode = ((skill.count() and skill.first.is_visible())
                       or (model_control.count() and model_control.first.is_visible()))
@@ -639,11 +662,11 @@ class DoubaoAgent(BatchGenerationMixin):
         last_log = 0.0
         last_confirm_text = ""
         last_agree_at = 0.0
-        agree_texts = list(self.dcfg.get("agree_button_texts") or ["确认生成"])
+        agree_texts = list(self.dcfg.get("agree_button_texts") or ["确认生成", "Confirm", "Generate", "Agree"])
         no_resp_s = float(self.dcfg.get("no_response_minutes", 8)) * 60
         last_text_change = time.time()
         last_text_seen = ""
-        ACTIVE_KEYWORDS = ("生成中", "排队", "预计", "正在生成", "准备中")
+        ACTIVE_KEYWORDS = ("生成中", "排队", "预计", "正在生成", "准备中", "Generating", "Queued", "Creating")
 
         while time.time() < deadline:
             page.wait_for_timeout(int(poll_s * 1000))

@@ -5,12 +5,82 @@ from urllib.parse import urlsplit
 
 from .config import get
 
+SITE_CONFIGS = {
+    'doubao': {
+        'label': '豆包',
+        'chat_url': 'https://www.doubao.com/chat/',
+        'hosts': ('www.doubao.com', 'doubao.com'),
+        'cookie_url': 'https://www.doubao.com',
+        'cookie_key': 'login.doubao_logged_in_cookies',
+    },
+    'dola': {
+        'label': 'Dola',
+        'chat_url': 'https://www.dola.com/chat/',
+        'hosts': ('www.dola.com', 'dola.com'),
+        'cookie_url': 'https://www.dola.com',
+        'cookie_key': 'login.dola_logged_in_cookies',
+    },
+}
+
 _SESSION_COOKIES = frozenset(('sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard',
                               'sid_ucp_v1', 'ssid_ucp_v1'))
 _VISITOR_COOKIES = frozenset(('uid_tt', 'uid_tt_ss', 'ttwid', 'tt_webid', 'tt_webid_v2',
                               'odin_tt', 'passport_csrf_token', 'passport_csrf_token_default'))
 _INPUTS = '[contenteditable="true"], textarea, [role="textbox"]'
 _LOGIN_BUTTON = re.compile(r'^(登录|立即登录|登录[/／注册 ]*|扫码登录|Log in|Sign in)$', re.I)
+
+
+def normalize_site(site) -> str:
+    """Normalize account site identifier; defaults to 'doubao'."""
+    if site is None or (isinstance(site, str) and not site.strip()):
+        return 'doubao'
+    value = str(site).strip().lower()
+    if value not in SITE_CONFIGS:
+        raise ValueError(f'不支持的账号平台: {site}')
+    return value
+
+
+def site_label(site) -> str:
+    """Return display label for an account site."""
+    return SITE_CONFIGS[normalize_site(site)]['label']
+
+
+def site_hosts(site='doubao', chat_url=None) -> tuple:
+    """Return allowed hostnames for the given site and optional custom chat_url."""
+    normalized = normalize_site(site)
+    hosts = list(SITE_CONFIGS[normalized]['hosts'])
+    if chat_url:
+        host = urlsplit(str(chat_url)).hostname
+        if host and host not in hosts:
+            hosts.append(host)
+    return tuple(hosts)
+
+
+def site_chat_url(acct_cfg=None, cfg=None) -> str:
+    """Resolve chat URL for an account config, falling back to global config/site default."""
+    acct_cfg = acct_cfg or {}
+    site = normalize_site(acct_cfg.get('site'))
+    explicit = str(acct_cfg.get('chat_url') or '').strip()
+    if explicit:
+        return explicit
+    if site == 'doubao':
+        configured = str(get(cfg or {}, 'doubao.chat_url', '') or '').strip()
+        if configured:
+            return configured
+    else:
+        configured = str(get(cfg or {}, f'{site}.chat_url', '') or '').strip()
+        if configured:
+            return configured
+    return SITE_CONFIGS[site]['chat_url']
+
+
+def site_cookie_url(site='doubao', chat_url=None) -> str:
+    """Resolve origin URL for reading site cookies."""
+    if chat_url:
+        parsed = urlsplit(str(chat_url))
+        if parsed.scheme and parsed.netloc:
+            return f'{parsed.scheme}://{parsed.netloc}'
+    return SITE_CONFIGS[normalize_site(site)]['cookie_url']
 
 
 def session_pages(session):
@@ -25,26 +95,33 @@ def _visible(locator):
     return any(locator.nth(i).is_visible() for i in range(locator.count()))
 
 
-def probe_doubao_login(session, cfg):
+def probe_doubao_login(session, cfg, *, site='doubao', chat_url=None):
     """Require an authenticated session AND usable chat UI on a trusted page.
 
     Empty/legacy cookie configuration falls back to built-in session names. A
     guest editor alone, a hidden editor, or a cached cookie on a login page is
     not sufficient. No cookie values or conversation text leave this function.
     """
-    configured = get(cfg, 'login.doubao_logged_in_cookies', []) or []
+    normalized_site = normalize_site(site)
+    allowed_hosts = site_hosts(normalized_site, chat_url)
+    cookie_key = SITE_CONFIGS[normalized_site]['cookie_key']
+    configured = get(cfg, cookie_key, []) or []
     if isinstance(configured, str):
         configured = [configured]
+    if not configured and normalized_site != 'doubao':
+        fallback = get(cfg, 'login.doubao_logged_in_cookies', []) or []
+        configured = [fallback] if isinstance(fallback, str) else list(fallback)
     expected = (_SESSION_COOKIES | set(configured)) - _VISITOR_COOKIES
     selectors = get(cfg, 'doubao.selectors.input_box', []) or []
     if isinstance(selectors, str):
         selectors = [selectors]
     inputs = ', '.join([_INPUTS, *selectors])
-    note = '等待豆包聊天页面加载或完成登录'
+    label = site_label(normalized_site)
+    note = f'等待{label}聊天页面加载或完成登录'
     for page in session_pages(session):
         try:
             url = urlsplit(page.url)
-            if url.scheme not in ('http', 'https') or url.hostname not in ('www.doubao.com', 'doubao.com'):
+            if url.scheme not in ('http', 'https') or url.hostname not in allowed_hosts:
                 continue
             if any(part in url.path.lower() for part in ('login', 'passport', 'sso')):
                 continue

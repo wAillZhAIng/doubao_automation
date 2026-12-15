@@ -16,17 +16,17 @@ from .seedance_models import FAST, MINI, MODEL_LABELS, normalize_model
 _CHAT_RECHECK_IDLE_SECONDS = 180
 _CHAT_RECHECK_LIMIT = 3
 _CHAT_RECHECK_NAV_TIMEOUT_SECONDS = 10
-_MODEL_CONTROL = re.compile(r'^模型(?:\s+|\s*[:：]\s*)')
+_MODEL_CONTROL = re.compile(r'^(?:模型|Model)(?:\s+|\s*[:：]\s*)', re.I)
 _MODEL_MENU_DETAILS = {MINI: '日常生成使用', FAST: '快速出片选择'}
 
 
-def formal_doubao_chat_path(url):
+def formal_doubao_chat_path(url, allowed_hosts=('www.doubao.com', 'doubao.com')):
     """Return the numeric path of an official HTTPS chat, or an empty string."""
     if not isinstance(url, str):
         return ''
     try:
         parsed = urlsplit(url)
-        if (parsed.scheme == 'https' and parsed.hostname in ('www.doubao.com', 'doubao.com')
+        if (parsed.scheme == 'https' and parsed.hostname in allowed_hosts
                 and parsed.port in (None, 443) and parsed.username is None and parsed.password is None
                 and re.fullmatch(r'/chat/[0-9]+/?', parsed.path)):
             return parsed.path
@@ -57,9 +57,9 @@ def generation_unavailable_matches(text):
     """Match an assistant's explicit statement that it cannot render a video."""
     normalized = ' '.join((text or '').split())
     patterns = (
-        r'(?:无法|不能|不支持)[^。！？，,；;\n]{0,40}'
-        r'(?:生成|渲染|制作|创建)[^。！？，,；;\n]{0,16}(?:视频|下载文件|成品)',
-        r'(?:无法|不能|不支持)\s*(?:直接\s*)?(?:执行\s*)?视频\s*(?:渲染|生成)(?:输出)?'
+        r'(?:无法|不能|不支持|没办法)[^。！？，,；;\n]{0,40}'
+        r'(?:生成|渲染|制作|创建|执行[^。！？，,；;\n]{0,12}视频生成)[^。！？，,；;\n]{0,16}(?:视频|下载文件|成品|任务)',
+        r'(?:无法|不能|不支持|没办法)\s*(?:直接\s*)?(?:执行\s*)?视频\s*(?:渲染|生成)(?:输出)?'
         r'(?=$|[\s。！？，,；;])',
         r'(?:unable to|cannot|can\'t|do not have the ability to)'
         r'[^,.!?;\n]{0,40}(?:generate|render|create)[^,.!?;\n]{0,16}video',
@@ -250,10 +250,10 @@ class BatchGenerationMixin:
         except Exception:
             pass
 
-    @staticmethod
-    def _fresh_chat_route(url):
+    def _fresh_chat_route(self, url):
         parsed = urlsplit(url)
-        return (parsed.hostname in ('www.doubao.com', 'doubao.com')
+        allowed_hosts = getattr(self, 'allowed_hosts', ('www.doubao.com', 'doubao.com'))
+        return (parsed.hostname in allowed_hosts
                 and bool(re.fullmatch(r'/chat/?|/chat/local_[^/]+/?', parsed.path)))
 
     def _approval_block_evidence(self, context, baseline, remote_refs):
@@ -274,7 +274,7 @@ class BatchGenerationMixin:
             selectors = getattr(self, 'sel', {}).get('input_box') or '[contenteditable="true"][role="textbox"], textarea'
             if not isinstance(selectors, str):
                 selectors = ', '.join(selectors)
-            state = self.page.evaluate('''({prompt, marker, selector}) => {
+            state = self.page.evaluate('''({prompt, marker, selector, allowedHosts}) => {
               const norm = text => String(text || '').replace(/\\s+/g, '');
               const visible = e => !!(e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
               const editors = [...document.querySelectorAll(selector)].filter(visible);
@@ -284,9 +284,10 @@ class BatchGenerationMixin:
               return {draft_matches: !!prompt && draft.includes(norm(prompt)),
                       marker_matches: !!marker && draft.includes(norm(marker)),
                       no_user_messages: users.length === 0, no_cards: cards.length === 0,
-                      fresh_route: ['www.doubao.com','doubao.com'].includes(location.hostname) &&
+                      fresh_route: allowedHosts.includes(location.hostname) &&
                         /^\\/chat\\/?$|^\\/chat\\/local_[^/]+\\/?$/.test(location.pathname)};
-            }''', dict(prompt=ownership.get('prompt', ''), marker=ownership.get('marker', ''), selector=selectors))
+            }''', dict(prompt=ownership.get('prompt', ''), marker=ownership.get('marker', ''),
+                       selector=selectors, allowedHosts=list(getattr(self, 'allowed_hosts', ('www.doubao.com', 'doubao.com')))))
             evidence.update({key: value is True for key, value in state.items() if key in evidence})
         except Exception:
             return evidence
@@ -301,12 +302,13 @@ class BatchGenerationMixin:
         return evidence
 
     def _wait_for_video_skill_controls(self, skill):
-        probe = '''skill => [...document.querySelectorAll('button')].some(b => {
+        skills = [skill] if isinstance(skill, str) else ['视频生成', 'Video generation', 'Create video', 'AI Video']
+        probe = '''skills => [...document.querySelectorAll('button')].some(b => {
           const text=(b.innerText||b.getAttribute('aria-label')||'').trim();
-          return b.getClientRects().length && (text===skill || /(?:^|[·\\s])(?:[4-9]|1[0-5])\\s*(?:s|秒)$/i.test(text));
+          return b.getClientRects().length && (skills.includes(text) || /(?:^|[·\\s])(?:[4-9]|1[0-5])\\s*(?:s|秒)$/i.test(text));
         })'''
         try:
-            self.page.wait_for_function(probe, arg=skill, timeout=5000)
+            self.page.wait_for_function(probe, arg=skills, timeout=5000)
             return
         except Exception:
             # New Doubao composer layouts place video generation under the
@@ -314,19 +316,19 @@ class BatchGenerationMixin:
             # Open only that menu, then continue through the existing exact
             # video-skill and saved-duration checks below.
             try:
-                menus=self.page.get_by_role('button',name=re.compile(r'^技能(?:$|[\s›>·])'))
+                menus=self.page.get_by_role('button',name=re.compile(r'^(?:技能|Skills)(?:$|[\s›>·])', re.I))
                 menu=next((menus.nth(i) for i in range(menus.count())
                            if menus.nth(i).is_visible() and menus.nth(i).is_enabled()),None)
             except Exception:
                 menu=None
             if menu is not None:
                 menu.click(timeout=4000)
-                self.page.wait_for_function(probe,arg=skill,timeout=15000)
+                self.page.wait_for_function(probe,arg=skills,timeout=15000)
                 return
         # Preserve the full hydration window for existing layouts where the
         # controls appear without a menu, but fail before upload or send if
         # neither supported layout becomes available.
-        self.page.wait_for_function(probe,arg=skill,timeout=25000)
+        self.page.wait_for_function(probe,arg=skills,timeout=25000)
 
     def _requested_video_model(self, model=None):
         if model is None:
@@ -384,12 +386,13 @@ class BatchGenerationMixin:
         if not chat_path:
             raise RuntimeError('原对话尚未获得正式地址，已停止发送后续消息')
         self._wait_chat_ready(deadline=min(deadline, time.monotonic() + 20))
-        if formal_doubao_chat_path(self.page.url) != chat_path:
+        if formal_doubao_chat_path(self.page.url, getattr(self, 'allowed_hosts', ('www.doubao.com', 'doubao.com'))) != chat_path:
             raise RuntimeError('等待输入框期间已离开原对话，已停止发送后续消息')
 
     def configure_video_mode(self, inspect_menu=False, *, model=None):
         """Select the video skill, requested model, portrait ratio and 15-second duration."""
-        skill = self.dcfg.get('video_skill_name', '视频生成')
+        skill = self.dcfg.get('video_skill_name') or re.compile(
+            r'^(?:视频生成|Video\s+generation|Create\s+video|AI\s+Video)$', re.I)
         selector=re.compile(r'(?:^|[·\s])(?:[4-9]|1[0-5])\s*(?:s|秒)$',re.I)
         # Existing chats render their composer after DOMContentLoaded.  Looking
         # up buttons immediately after navigation mistakes that loading state
@@ -427,8 +430,10 @@ class BatchGenerationMixin:
             slider=sliders.nth(i)
             maximum=slider.get_attribute('aria-valuemax') or slider.get_attribute('max')
             section=slider.locator('xpath=ancestor::section[1]')
-            labelled_duration=(section.count() and '时长' in section.inner_text()
-                               and re.search(r'15\s*s',section.inner_text(),re.I))
+            section_text=section.inner_text() if section.count() else ''
+            labelled_duration=(section.count()
+                               and ('时长' in section_text or re.search(r'\b(?:duration|length)\b',section_text,re.I))
+                               and re.search(r'15\s*s',section_text,re.I))
             # Current slider stores indices 0..11 for the labelled 4s..15s values.
             if maximum and float(maximum) in (11,15) and labelled_duration and slider.is_visible():
                 slider.press('End',timeout=4000)
@@ -445,7 +450,7 @@ class BatchGenerationMixin:
         if selected:
             ratio=self.page.get_by_role('button',name=desired_ratio,exact=True)
             if not ratio_ready and ratio.count() and ratio.last.is_visible():ratio.last.click(timeout=3000)
-            for label in ('确定','应用','完成'):
+            for label in ('确定','应用','完成','Confirm','Apply','Done','OK'):
                 apply=self.page.get_by_role('button',name=label,exact=True)
                 if apply.count() and apply.last.is_visible():
                     apply.last.click(timeout=3000);break
@@ -841,15 +846,16 @@ class BatchGenerationMixin:
             model = self._requested_video_model(context.get('model'))
             timeout = float(self.dcfg.get('generation_timeout_minutes', 25)) * 60
             deadline = None
+            allowed_hosts = getattr(self, 'allowed_hosts', ('www.doubao.com', 'doubao.com'))
             if resume:
                 target = context.get('chat_url', '')
                 parsed = urlsplit(target)
-                if (parsed.hostname not in ('www.doubao.com', 'doubao.com')
+                if (parsed.hostname not in allowed_hosts
                         or not re.fullmatch(r'/chat/\d+/?', parsed.path)):
                     result.update(error_kind='needs_user', error='原请求缺少正式数字ID的豆包对话地址（临时 local_ 路由不可恢复）；请核对原会话正式地址，已保留请求，禁止重复发送')
                     return result
                 if short_recovery:
-                    if not formal_doubao_chat_path(target):
+                    if not formal_doubao_chat_path(target, allowed_hosts):
                         result.update(error_kind='needs_user', error='短回查需要可信的 HTTPS 豆包原会话地址')
                         return result
                     seconds = float(recovery_timeout)
@@ -869,7 +875,7 @@ class BatchGenerationMixin:
             else:
                 self.open_chat()
                 target = context.get('chat_url', '')
-                if target and urlsplit(target).hostname in ('www.doubao.com', 'doubao.com'):
+                if target and urlsplit(target).hostname in allowed_hosts:
                     self.page.goto(target, wait_until='domcontentloaded')
                 else:
                     self.new_chat()
@@ -949,7 +955,7 @@ class BatchGenerationMixin:
                 ownership_changed = False
                 candidate = urlsplit(self.page.url)
                 if (not resume and self._batch_send_started_fresh and self._batch_initial_send_attempted
-                        and candidate.hostname in ('www.doubao.com', 'doubao.com')
+                        and candidate.hostname in allowed_hosts
                         and re.fullmatch(r'/chat/\d+/?', candidate.path)
                         and scope is not None and scope.get('route_marker_found') is True
                         and not baseline.get('ownership_acknowledged')):

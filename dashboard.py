@@ -25,7 +25,8 @@ from doubao_automation.orchestrator import Pipeline
 from doubao_automation.doubao_batch import BatchGenerationMixin, formal_doubao_chat_path
 from doubao_automation.config import DEFAULT_CONFIG_PATH, load_config, require_doubao_accounts, save_config
 from doubao_automation.seedance_models import MINI, MODEL_LIMITS, normalize_model
-from doubao_automation.doubao_login import probe_doubao_login, session_pages
+from doubao_automation.doubao_login import (normalize_site, probe_doubao_login,
+                                           session_pages, site_chat_url, site_label)
 from doubao_automation.caption_context import (caption_source, caption_images, caption_videos, caption_target,
                                                caption_entry, row_captions, put_caption, link_caption,
                                                link_caption_binding, put_link_caption, MAX_DESCRIPTION)
@@ -111,7 +112,7 @@ shutdown_pending = False
 inflight_mutations = 0
 
 # HTML is inserted here by the migration script.
-HTML=r'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>豆包 Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f5f7;color:#1d1d1f;font:15px -apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui}.shell{max-width:1160px;margin:auto;padding:28px 22px}header{display:flex;align-items:center;gap:24px;margin-bottom:24px}.logo{font-size:24px;font-weight:750}.nav{display:flex;gap:6px;background:#e9e9ed;padding:5px;border-radius:14px}.nav button{background:transparent;color:#515154;padding:9px 16px;border:0;cursor:pointer}.nav button.active{background:white;box-shadow:0 1px 5px #0002}.status{margin-left:auto;background:#e8f8ee;color:#168044;border-radius:99px;padding:8px 13px;font-size:13px}.card{background:#fff;border:1px solid #e8e8ed;border-radius:20px;padding:22px;margin:14px 0;box-shadow:0 3px 12px #00000008}h1{font-size:28px;margin:0 0 6px}h2{font-size:18px;margin:0 0 14px}.muted{color:#777;font-size:13px}.btn{border:0;border-radius:12px;padding:11px 17px;font-weight:650;background:#007aff;color:white;cursor:pointer}.btn.gray{background:#e9e9ed;color:#222}.btn.red{background:#fff0f0;color:#c22}.actions{display:flex;gap:9px;flex-wrap:wrap}.row{padding:16px;border:1px solid #e8e8ed;border-radius:16px;margin:12px 0}.grid{display:grid;grid-template-columns:220px 1fr;gap:12px}input,textarea{font:inherit;padding:11px;border:1px solid #d2d2d7;border-radius:11px;width:100%;background:white}textarea{min-height:110px}.thumbs{display:flex;gap:8px;overflow:auto;margin:8px 0}.thumbs img{width:90px;height:75px;object-fit:cover;border-radius:10px}.log{white-space:pre-wrap;background:#17171a;color:#eee;border-radius:14px;padding:14px;max-height:190px;overflow:auto}@media(max-width:700px){.grid{grid-template-columns:1fr}header{flex-wrap:wrap}}</style></head><body><main class="shell"><header><div class="logo">豆包 Studio</div><nav class="nav"><button id="navstudio" class="active" onclick="tab('studio')">工作台</button><button id="navaccounts" onclick="tab('accounts')">账号库</button><button id="navvideos" onclick="tab('videos')">已下载视频</button></nav><span class="status" id="status">● 连接中</span></header><section id="studio"><h1>视频自动化工作台</h1><p class="muted">飞书同步、Gemini脚本与豆包视频生成</p><article class="card"><h2>运行控制</h2><div class="actions"><button class="btn" onclick="syncFeishu()">同步飞书</button><span id="sync-result" role="status" aria-live="polite"></span><button class="btn gray" onclick="saveRows()">保存修改</button><button class="btn" onclick="run()">开启运行</button><button class="btn red" onclick="stop()">停止</button></div></article><article class="card"><h2>手动添加素材</h2><div class="grid"><label>keyword<input id="newkw"></label><label>提示词<textarea id="newprompt"></textarea></label><label>视频<input id="newvid" type="file" accept="video/*" multiple></label><label>产品图<input id="newimg" type="file" accept="image/*" multiple></label></div><button class="btn" onclick="upload()">添加素材</button></article><article class="card"><h2>提示词与视频记录</h2><div id="rows"></div></article></section><section id="accounts" style="display:none"><h1>豆包账号库</h1><article class="card"><div id="accountRows"></div><button class="btn" onclick="addAccount()">＋ 添加豆包账号</button></article></section><section id="videos" style="display:none"><h1>已下载视频</h1><div id="videoRows"></div></section><article class="card"><h2>操作消息</h2><pre class="log" id="log">就绪</pre></article><article class="card"><h2>运行日志</h2><pre class="log" id="runlog">暂无运行日志</pre></article></main><script src="/dashboard.js"></script></body></html>'''
+HTML=r'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>豆包 Studio</title><style>*{box-sizing:border-box}body{margin:0;background:#f5f5f7;color:#1d1d1f;font:15px -apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui}.shell{max-width:1160px;margin:auto;padding:28px 22px}header{display:flex;align-items:center;gap:24px;margin-bottom:24px}.logo{font-size:24px;font-weight:750}.nav{display:flex;gap:6px;background:#e9e9ed;padding:5px;border-radius:14px}.nav button{background:transparent;color:#515154;padding:9px 16px;border:0;cursor:pointer}.nav button.active{background:white;box-shadow:0 1px 5px #0002}.status{margin-left:auto;background:#e8f8ee;color:#168044;border-radius:99px;padding:8px 13px;font-size:13px}.card{background:#fff;border:1px solid #e8e8ed;border-radius:20px;padding:22px;margin:14px 0;box-shadow:0 3px 12px #00000008}h1{font-size:28px;margin:0 0 6px}h2{font-size:18px;margin:0 0 14px}.muted{color:#777;font-size:13px}.btn{border:0;border-radius:12px;padding:11px 17px;font-weight:650;background:#007aff;color:white;cursor:pointer}.btn.gray{background:#e9e9ed;color:#222}.btn.red{background:#fff0f0;color:#c22}.actions{display:flex;gap:9px;flex-wrap:wrap}.row{padding:16px;border:1px solid #e8e8ed;border-radius:16px;margin:12px 0}.grid{display:grid;grid-template-columns:220px 1fr;gap:12px}input,textarea{font:inherit;padding:11px;border:1px solid #d2d2d7;border-radius:11px;width:100%;background:white}textarea{min-height:110px}.thumbs{display:flex;gap:8px;overflow:auto;margin:8px 0}.thumbs img{width:90px;height:75px;object-fit:cover;border-radius:10px}.log{white-space:pre-wrap;background:#17171a;color:#eee;border-radius:14px;padding:14px;max-height:190px;overflow:auto}@media(max-width:700px){.grid{grid-template-columns:1fr}header{flex-wrap:wrap}}</style></head><body><main class="shell"><header><div class="logo">豆包 Studio</div><nav class="nav"><button id="navstudio" class="active" onclick="tab('studio')">工作台</button><button id="navaccounts" onclick="tab('accounts')">账号库</button><button id="navvideos" onclick="tab('videos')">已下载视频</button></nav><span class="status" id="status">● 连接中</span></header><section id="studio"><h1>视频自动化工作台</h1><p class="muted">飞书同步、Gemini脚本与豆包视频生成</p><article class="card"><h2>运行控制</h2><div class="actions"><button class="btn" onclick="syncFeishu()">同步飞书</button><span id="sync-result" role="status" aria-live="polite"></span><button class="btn gray" onclick="saveRows()">保存修改</button><button class="btn" onclick="run()">开启运行</button><button class="btn red" onclick="stop()">停止</button></div></article><article class="card"><h2>手动添加素材</h2><div class="grid"><label>keyword<input id="newkw"></label><label>提示词<textarea id="newprompt"></textarea></label><label>视频<input id="newvid" type="file" accept="video/*" multiple></label><label>产品图<input id="newimg" type="file" accept="image/*" multiple></label></div><button class="btn" onclick="upload()">添加素材</button></article><article class="card"><h2>提示词与视频记录</h2><div id="rows"></div></article></section><section id="accounts" style="display:none"><h1>豆包账号库</h1><article class="card"><div id="accountRows"></div><div class="actions"><button class="btn" onclick="addAccount('doubao')">＋ 添加豆包账号</button><button class="btn gray" onclick="addAccount('dola')">＋ 添加 Dola 账号</button></div></article></section><section id="videos" style="display:none"><h1>已下载视频</h1><div id="videoRows"></div></section><article class="card"><h2>操作消息</h2><pre class="log" id="log">就绪</pre></article><article class="card"><h2>运行日志</h2><pre class="log" id="runlog">暂无运行日志</pre></article></main><script src="/dashboard.js"></script></body></html>'''
 
 def store():
     return JsonStore(STATE_DIR / 'pipeline_state.json')
@@ -845,8 +846,10 @@ def run():
                         raise ValueError('请先同步飞书或添加素材')
                     keywords={p.get('keyword') for p in snap.get('products',[]) if p.get('images')}
                     for source in sources:
-                        if source.get('keyword') not in keywords:
-                            raise ValueError(f"keyword={source.get('keyword')!r} 无对应产品图，请修正后运行")
+                        has_video=bool(source.get('videos'))
+                        has_prompt=bool(str(source.get('prompt_text') or source.get('prompt') or '').strip())
+                        if source.get('keyword') not in keywords and not has_video and not has_prompt:
+                            raise ValueError(f"keyword={source.get('keyword')!r} 既无对应产品图，也无参考视频或提示词，请修正后运行")
                     script_count=None
                     command=[sys.executable,'-u','run_pipeline.py','all','--from-saved','--force']
                     with runner.store.txn() as d:
@@ -1062,7 +1065,9 @@ def account_list():
             if opened and state.get('status') in ('error','needs_login'):
                 state=dict(state,status='opening' if job.get('status')=='opening' else 'needs_login',
                            note=job.get('note','正在打开登录窗口'))
-            out.append(dict(name=name,profile=a['profile'],enabled=a.get('enabled',True),saved=True,
+            acct_site=normalize_site(a.get('site'))
+            out.append(dict(name=name,profile=a['profile'],site=acct_site,site_label=site_label(acct_site),
+                            enabled=a.get('enabled',True),saved=True,
                             status=state.get('status','needs_login'),note=state.get('note','尚未验证登录'),
                             quota=account_quota(manager,name,state),login_window_open=opened,
                             login_status=job.get('status','opening') if opened else '',
@@ -1107,7 +1112,11 @@ def login_worker(name,profile,job):
     try:
         use_workspace_temp()
         cfg=visible_account_browser_config()
-        sess=BrowserSession(name,profile,cfg,start_url='https://www.doubao.com/chat/').start()
+        acct=next((a for a in cfg.get('accounts',{}).get('doubao',[])
+                   if a['name']==name and a['profile']==profile),{'name':name,'profile':profile})
+        site=normalize_site(acct.get('site'))
+        start_url=site_chat_url(acct,cfg)
+        sess=BrowserSession(name,profile,cfg,start_url=start_url).start()
         job.update(status='needs_login',note='请在独立浏览器内手动登录；检测成功后自动保存并关闭窗口')
         job['ready'].set()
         deadline=time.monotonic()+7200
@@ -1117,7 +1126,7 @@ def login_worker(name,profile,job):
                 break
             if sess.page.is_closed():
                 sess.page=pages[0]
-            result=probe_doubao_login(sess,cfg)
+            result=probe_doubao_login(sess,cfg,site=site,chat_url=start_url)
             job.update(note=result['note'])
             if result['logged_in']:
                 with lock:
@@ -1183,9 +1192,12 @@ def account_window_worker(name,profile,job):
     try:
         use_workspace_temp()
         cfg=visible_account_browser_config()
+        acct=next((a for a in cfg.get('accounts',{}).get('doubao',[])
+                   if a['name']==name and a['profile']==profile),{'name':name,'profile':profile})
+        start_url=site_chat_url(acct,cfg)
         sess=BrowserSession(name,profile,cfg)
         sess.start()
-        response=sess.page.goto('https://www.doubao.com/chat/',wait_until='domcontentloaded')
+        response=sess.page.goto(start_url,wait_until='domcontentloaded')
         if response is not None and response.status>=400:
             raise RuntimeError(f'HTTP {response.status}')
         job.update(status='open',note='账号窗口已打开')
@@ -1246,12 +1258,20 @@ def login_start_response(name,profile,job):
 
 @app.post('/api/accounts/add')
 def account_add():
+    body=request.get_json(silent=True) or {}
+    if not isinstance(body,dict):
+        raise ValueError('请求格式无效')
+    site=normalize_site(body.get('site'))
+    prefix='dola' if site=='dola' else 'doubao'
     with lock:
         require_idle(); cfg=load_config(); items=cfg.setdefault('accounts',{}).setdefault('doubao',[]); i=1
-        while any(a['name']==f'doubao{i}' for a in items) or (PROFILES/f'doubao{i}').exists():
+        while any(a['name']==f'{prefix}{i}' for a in items) or (PROFILES/f'{prefix}{i}').exists():
             i+=1
-        name=f'doubao{i}'; profile=f'profiles/{name}'
-        items.append({'name':name,'profile':profile,'enabled':False}); _savecfg(cfg)
+        name=f'{prefix}{i}'; profile=f'profiles/{name}'
+        entry={'name':name,'profile':profile,'enabled':False}
+        if site!='doubao':
+            entry['site']=site
+        items.append(entry); _savecfg(cfg)
         job=start_login(name,profile)
     return login_start_response(name,profile,job)
 

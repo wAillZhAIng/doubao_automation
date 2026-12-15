@@ -635,7 +635,8 @@ function renderAccounts() {
     const name = esc(a.name), openingWindow = a.account_window_status === 'opening';
     const accountWindow = a.account_window_open || openingWindow;
     const feedback = pending || accountFeedback.get(a.name) || a.account_window_note || accountWindowLabels[a.account_window_status] || '';
-    return `<article class="row"><b>${name}</b> · 配置已保存 · ${esc(label)}<p class="muted">${esc(a.note || '')}</p>${quota}${login}<div class="actions">
+    const siteText = esc(a.site_label || (a.site === 'dola' ? 'Dola' : '豆包'));
+    return `<article class="row"><b>${name}</b> · ${siteText} · 配置已保存 · ${esc(label)}<p class="muted">${esc(a.note || '')}</p>${quota}${login}<div class="actions">
       <button class="btn gray" data-name="${name}" onclick="openAccount(this)"${pending || a.login_window_open || accountWindow ? ' disabled' : ''}>打开登录窗口</button>
       <button class="btn gray" data-name="${name}" onclick="visitAccount(this)"${pending || a.login_window_open || openingWindow ? ' disabled' : ''}>打开账号</button>
       <button class="btn gray" data-name="${name}" onclick="confirmAccount(this)"${pending ? ' disabled' : ''}>检查登录状态</button>
@@ -648,13 +649,13 @@ function renderAccounts() {
     accountMarkup = markup;
   }
 }
-async function addAccount() {
+async function addAccount(site = 'doubao') {
   if (accountAddPending) return;
-  const button = document.querySelector('[onclick="addAccount()"]');
+  const buttons = [...document.querySelectorAll('[onclick^="addAccount("]')];
   accountAddPending = true; ++accountFetchSequence;
-  if (button) button.disabled = true;
+  buttons.forEach(button => { button.disabled = true; });
   try {
-    const result = await api('/api/accounts/add',{});
+    const result = await api('/api/accounts/add',{site});
     if (result.status === 'opening') openingLoginAccounts.add(result.name);
     msg(result.message || result.name+' 配置已保存，浏览器正在启动，请稍候查看账号状态。');
     await loadAccounts();
@@ -663,7 +664,7 @@ async function addAccount() {
     // A failed browser launch still preserves the new account/Profile for retry.
     try { await loadAccounts(); } catch(refreshError) { refreshFailed('账号',refreshError); }
   }
-  finally { accountAddPending = false; if (button) button.disabled = false; }
+  finally { accountAddPending = false; buttons.forEach(button => { button.disabled = false; }); }
 }
 function accountName(target) { return typeof target === 'string' ? target : target.dataset.name; }
 async function accountAction(target, action, pendingText, fallbackMessage) {

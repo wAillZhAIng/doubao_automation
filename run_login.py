@@ -24,7 +24,7 @@ except Exception:
 
 from doubao_automation.browser_pool import BrowserSession
 from doubao_automation.config import get, load_config, save_config
-from doubao_automation.doubao_login import probe_doubao_login
+from doubao_automation.doubao_login import normalize_site, probe_doubao_login, site_chat_url
 from doubao_automation.gemini_web import GeminiWeb
 from doubao_automation.account_manager import AccountManager
 from doubao_automation.paths import STATE_DIR, ensure_dirs, use_workspace_temp
@@ -53,9 +53,11 @@ def _worker(acct: dict, kind: str, cfg: dict, result: dict, stop_event: threadin
     cfg['browser'] = dict(cfg.get('browser') or {}, headless=False)
     name = acct["name"]
     if kind == "doubao":
-        url = get(cfg, "login.doubao_url", "https://www.doubao.com/chat/")
-        cookies = get(cfg, "login.doubao_logged_in_cookies", [])
+        site = normalize_site(acct.get("site"))
+        url = acct.get("chat_url") or (get(cfg, "login.doubao_url", "") if site == "doubao" else "") or site_chat_url(acct, cfg)
+        cookies = get(cfg, "login.dola_logged_in_cookies" if site == "dola" else "login.doubao_logged_in_cookies", [])
     else:
+        site = "gemini"
         url = get(cfg, "login.gemini_url", "https://gemini.google.com/app")
         cookies = get(cfg, "login.gemini_logged_in_cookies", [])
 
@@ -63,7 +65,7 @@ def _worker(acct: dict, kind: str, cfg: dict, result: dict, stop_event: threadin
     try:
         session.start()
         if kind == 'doubao':
-            login_probe = lambda sess: probe_doubao_login(sess, cfg)['logged_in']
+            login_probe = lambda sess: probe_doubao_login(sess, cfg, site=site, chat_url=url)['logged_in']
         else:
             gemini = GeminiWeb(session, cfg)
             login_probe = lambda sess: gemini.login_ready()

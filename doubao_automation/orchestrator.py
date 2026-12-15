@@ -17,6 +17,7 @@ from .caption_context import apply_caption_context
 from .config import get, require_doubao_accounts
 from .doubao_agent import DoubaoAgent, GenerationFailed, NeedsLogin, NeedsUserAction, QuotaExhausted
 from .doubao_batch import BatchGenerationMixin, formal_doubao_chat_path, verified_download_matches
+from .doubao_login import normalize_site, site_chat_url
 from .feishu_client import FeishuClient, FeishuError
 from .gemini_web import (GeminiError, GeminiNotLoggedIn, GeminiResponseRejected,
                          GeminiSubmissionUncertain, GeminiWeb, is_refusal_response)
@@ -95,8 +96,8 @@ class Pipeline:
             products = fc.fetch_products()
             sources = fc.fetch_sources()
             fixed = fc.load_fixed_prompt()
-        if not products:
-            raise FeishuError("产品图表没有下载到任何图片，请检查 feishu.products_table 配置与附件列名")
+        if not products and not sources:
+            raise FeishuError("产品图表与提示词/视频表均未拉取到有效数据，请检查飞书表格配置与附件列名")
         with self.store.txn() as data:
             data["products"] = products
             data["sources"] = sources
@@ -204,7 +205,7 @@ class Pipeline:
         keyword = (script.get("keyword") or "").strip()
         matches = [p for p in products if keyword and (p.get("keyword") or "").strip() == keyword]
         if not matches:
-            raise RuntimeError(f"脚本 {script.get('id')} keyword={keyword!r} 无对应产品图，停止以免错配")
+            return {"name": keyword, "keyword": keyword, "images": []}
         return matches[0]
 
     def stage_plan(self, force: bool = False):
@@ -230,9 +231,11 @@ class Pipeline:
                 raise ValueError('保存的 Gemini 回复是拒答而非视频剧本；未规划或提交任何生成任务')
             keyword = (sc.get("keyword") or "").strip()
             matches = [p for p in products if keyword and (p.get("keyword") or "").strip() == keyword]
-            if not matches:
-                raise RuntimeError(f"脚本 {sc['id']} keyword={keyword!r} 找不到对应产品图；已停止，防止串用其他商品")
-            product = matches[0]
+            if matches:
+                product = matches[0]
+            else:
+                product = {"name": keyword, "keyword": keyword, "images": []}
+                print(f"[plan] ⚠ 脚本 {sc['id']} keyword={keyword!r} 无对应产品图，将按无产品图模式自动复刻参考视频")
             segs = build_segments(sc["text"], self.cfg, product_name=product.get("name", ""))
             if not segs:
                 print(f"[plan] ⚠ 脚本 {sc['id']} 切分为空，跳过")
@@ -546,7 +549,10 @@ class Pipeline:
                 try:self._finalize_local(task,raw)
                 except Exception as exc:self._finish(task['id'],status='local_failed',raw_video=str(raw),error=str(exc)[:500])
 
-    def _claim_batch(self, account, limit=2):
+    def _claim_batch(self, account, limit=None):
+        if limit is None:
+            configured = get(getattr(self, 'cfg', {}), 'video.batch_size', 2)
+            limit = max(1, min(2, int(configured))) if configured is not None else 2
         attempted=getattr(self,'_attempted_requests',set())
         local_blocked=getattr(self,'_local_blocked_tasks',set())
         with self.cond:
@@ -962,10 +968,17 @@ class Pipeline:
         # No pending work: do not launch another account merely because it has quota.
         batch=self._claim_batch(name)
         if not batch:return
-        session=BrowserSession(name,acct_cfg['profile'],self.cfg,start_url=get(self.cfg,'doubao.chat_url','https://www.doubao.com/chat/'))
+        site=normalize_site(acct_cfg.get('site'))
+        start_url=site_chat_url(acct_cfg,self.cfg)
+        session=BrowserSession(name,acct_cfg['profile'],self.cfg,start_url=start_url)
         opened=False
         try:
-            session.start();agent=DoubaoAgent(session,self.cfg,name);agent.open_chat()
+            session.start()
+            if site!='doubao' or acct_cfg.get('chat_url'):
+                agent=DoubaoAgent(session,self.cfg,name,site=site,chat_url=start_url)
+            else:
+                agent=DoubaoAgent(session,self.cfg,name)
+            agent.open_chat()
             opened=True
             self.accounts.mark_available_after_login(name)
             while batch:
